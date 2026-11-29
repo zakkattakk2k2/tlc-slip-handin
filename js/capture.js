@@ -18,14 +18,20 @@
 
 import {
   detectSlip, warp, autoLevels, isUpsideDown, rotate180,
-  centredFallback, rotateQuad, orderCorners, SLIP_ASPECT,
+  centredFallback, rotateQuad, orderCorners, quadSize, SLIP_ASPECT,
 } from './detect.js';
 import { encodeSlip, saveSlip, todayISO } from './store.js';
 
-/* Detection and warping run on a copy no larger than this. A modern phone
-   photo is 12 megapixels; analysing it at full size costs seconds and buys
-   nothing, because the slip's borders are the same borders at 1600px. */
+/* Detection runs on a copy no larger than this. A modern phone photo is 12
+   megapixels; analysing it at full size costs seconds and buys nothing,
+   because the slip's borders are the same borders at 1600px. */
 const MAX_SOURCE_EDGE = 1600;
+
+/* The copy the saved slip is actually cut from. It used to be the 1600px
+   analysis copy, in which a slip is often under 1000px tall — so every saved
+   slip was being enlarged to fill its 1736px output, and came out soft with
+   its noise magnified. Borders survive at 1600px; handwriting does not. */
+const MAX_KEEP_EDGE = 3200;
 
 /* The saved slip. 1000px across a 243.84pt slip is about 295 dpi, which keeps
    handwriting crisp when the compiled PDF is printed. */
@@ -86,22 +92,89 @@ async function fileToSource(file) {
   return bitmapToSource(bitmap);
 }
 
+/**
+ * Draw the (sx, sy, sw, sh) part of `src` into a new w x h canvas.
+ *
+ * Shrinking is done by halves. Some browsers (Safari, notably) scale in a
+ * single bilinear pass whatever `imageSmoothingQuality` says, and one pass
+ * across more than a 2x reduction skips source pixels outright — fine lines
+ * break up and flat areas turn gritty. No step here is ever more than 2x.
+ */
+function scaledCanvas(src, sx, sy, sw, sh, w, h) {
+  const make = (cw, ch) => {
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(cw));
+    c.height = Math.max(1, Math.round(ch));
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    return { c, ctx };
+  };
+
+  let cur = src, cx = sx, cy = sy, cw = sw, ch = sh;
+  while (cw / 2 > w && ch / 2 > h) {
+    const half = make(cw / 2, ch / 2);
+    half.ctx.drawImage(cur, cx, cy, cw, ch, 0, 0, half.c.width, half.c.height);
+    cur = half.c; cx = 0; cy = 0; cw = half.c.width; ch = half.c.height;
+  }
+  const out = make(w, h);
+  out.ctx.drawImage(cur, cx, cy, cw, ch, 0, 0, out.c.width, out.c.height);
+  return out.c;
+}
+
+/**
+ * Two copies of the picture: a small one to analyse, and `full`, with the
+ * detail still in it, to cut the saved slip from.
+ */
 function bitmapToSource(bitmap) {
   const bw = bitmap.width || bitmap.videoWidth;
   const bh = bitmap.height || bitmap.videoHeight;
-  const scale = Math.min(1, MAX_SOURCE_EDGE / Math.max(bw, bh));
-  const w = Math.max(1, Math.round(bw * scale));
-  const h = Math.max(1, Math.round(bh * scale));
 
-  const canvas = document.createElement('canvas');
-  canvas.width = w; canvas.height = h;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(bitmap, 0, 0, w, h);
+  const keep = Math.min(1, MAX_KEEP_EDGE / Math.max(bw, bh));
+  const full = scaledCanvas(bitmap, 0, 0, bw, bh, bw * keep, bh * keep);
   if (bitmap.close) bitmap.close();
 
-  const data = ctx.getImageData(0, 0, w, h);
-  return { data: data.data, width: w, height: h, canvas };
+  const scale = Math.min(1, MAX_SOURCE_EDGE / Math.max(full.width, full.height));
+  const canvas = scale < 1
+    ? scaledCanvas(full, 0, 0, full.width, full.height, full.width * scale, full.height * scale)
+    : full;
+  const w = canvas.width, h = canvas.height;
+
+  const data = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h);
+  return { data: data.data, width: w, height: h, canvas, full };
+}
+
+/**
+ * Cut `quad` (in analysis-copy pixels) out of the full-detail copy and flatten
+ * it to outW x outH.
+ *
+ * warp() samples bilinearly, which is right when source and output are about
+ * the same scale and wrong either side of it. So the slip's own patch of the
+ * photo is first brought down, with proper filtering, to just over the output
+ * size, and only then warped.
+ */
+function flatten(source, quad, outW, outH) {
+  const full = source.full || source.canvas;
+  const k = full.width / source.width;
+  let q = quad.map((p) => ({ x: p.x * k, y: p.y * k }));
+
+  // Just the part of the photo the slip is in.
+  const pad = 2;
+  const x0 = Math.max(0, Math.floor(Math.min(...q.map((p) => p.x)) - pad));
+  const y0 = Math.max(0, Math.floor(Math.min(...q.map((p) => p.y)) - pad));
+  const x1 = Math.min(full.width, Math.ceil(Math.max(...q.map((p) => p.x)) + pad));
+  const y1 = Math.min(full.height, Math.ceil(Math.max(...q.map((p) => p.y)) + pad));
+  const bw = Math.max(1, x1 - x0), bh = Math.max(1, y1 - y0);
+
+  const size = quadSize(q);
+  const s = Math.min(1, 1.15 * Math.max(outW / Math.max(1, size.w), outH / Math.max(1, size.h)));
+  const patch = scaledCanvas(full, x0, y0, bw, bh, bw * s, bh * s);
+  const fx = patch.width / bw, fy = patch.height / bh;
+  q = q.map((p) => ({ x: (p.x - x0) * fx, y: (p.y - y0) * fy }));
+
+  const id = patch.getContext('2d', { willReadFrequently: true })
+    .getImageData(0, 0, patch.width, patch.height);
+  return warp({ data: id.data, width: patch.width, height: patch.height }, q, outW, outH);
 }
 
 /* ────────────────────────────────────────────────────────────────────────
@@ -122,8 +195,10 @@ async function openCamera() {
     stream = await navigator.mediaDevices.getUserMedia({
       video: {
         facingMode: { ideal: 'environment' },       // the back camera on a phone
-        width: { ideal: 2560 },
-        height: { ideal: 1440 },
+        // As much as the camera will give. A browser treats these as a wish,
+        // not a demand, and settles on the nearest size it supports.
+        width: { ideal: 3840 },
+        height: { ideal: 2160 },
       },
       audio: false,
     });
@@ -152,17 +227,49 @@ function closeCamera() {
   if (video) video.srcObject = null;
 }
 
+/** Resolve with `promise`, or reject if it has not settled in `ms`. */
+const within = (promise, ms) => Promise.race([
+  promise,
+  new Promise((_, reject) => setTimeout(() => reject(new Error('timed out')), ms)),
+]);
+
 async function shoot() {
   const video = $('cap-video');
   if (!video || !video.videoWidth) return;
 
-  const full = document.createElement('canvas');
-  full.width = video.videoWidth;
-  full.height = video.videoHeight;
-  full.getContext('2d').drawImage(video, 0, 0);
-  closeCamera();
+  const btn = $('cap-shutter');
+  btn.disabled = true;
+  try {
+    // The frame on screen: always available, but it is a frame of VIDEO —
+    // lower resolution than the sensor and already compressed for streaming.
+    const frame = document.createElement('canvas');
+    frame.width = video.videoWidth;
+    frame.height = video.videoHeight;
+    frame.getContext('2d').drawImage(video, 0, 0);
 
-  await beginCrop(bitmapToSource(full));
+    // Where the browser can take a real still (Chrome on Android), ask for
+    // one: it is the full sensor, several times the detail of the frame.
+    let still = null;
+    const track = stream && stream.getVideoTracks()[0];
+    if (track && typeof window.ImageCapture === 'function') {
+      try {
+        still = await within(new window.ImageCapture(track).takePhoto(), 4000);
+      } catch { /* the frame will do */ }
+    }
+    closeCamera();
+
+    let source = null;
+    if (still) {
+      try {
+        const candidate = await fileToSource(still);
+        const pixels = (s) => s.full.width * s.full.height;
+        if (pixels(candidate) > frame.width * frame.height * 1.2) source = candidate;
+      } catch { /* the frame will do */ }
+    }
+    await beginCrop(source || bitmapToSource(frame));
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 /* ────────────────────────────────────────────────────────────────────────
@@ -321,10 +428,12 @@ function drawPreview() {
   const canvas = $('cap-preview-canvas');
   if (!canvas) return;
 
-  const w = 210, h = Math.round(w / SLIP_ASPECT);
+  // Twice the size it is shown at, so it is sharp on a phone screen and a
+  // fair picture of what will be saved rather than a rougher one.
+  const w = 420, h = Math.round(w / SLIP_ASPECT);
   canvas.width = w; canvas.height = h;
 
-  const flat = warp(state.source, state.quad, w, h);
+  const flat = flatten(state.source, state.quad, w, h);
   autoLevels(flat);
   const out = new ImageData(new Uint8ClampedArray(flat.data), w, h);
   canvas.getContext('2d').putImageData(out, 0, 0);
@@ -391,7 +500,7 @@ let pendingCanvas = null;
 function acceptCrop() {
   if (!state) return;
 
-  let flat = warp(state.source, state.quad, OUT_W, OUT_H);
+  let flat = flatten(state.source, state.quad, OUT_W, OUT_H);
   if (isUpsideDown(flat)) flat = rotate180(flat);
   autoLevels(flat);
 

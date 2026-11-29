@@ -1499,34 +1499,42 @@ export function rotate180(img) {
 }
 
 /**
- * Per-channel auto-levels, in place. Phone photos of paper under classroom
- * lighting come out grey and yellow; this pulls the page back towards white
- * without the blown-out look of a hard threshold.
+ * Per-channel white balance, in place. Phone photos of paper under classroom
+ * lighting come out grey and yellow; this pulls the page back to white.
  *
- * Stretching each channel separately is what removes a colour cast: under
+ * Each channel is MULTIPLIED so that its paper level lands on white, and that
+ * is all. Doing each channel separately is what removes a colour cast: under
  * tungsten light the blue channel needs several times the gain of the red one,
- * so the cap has to be generous or warm photos stay orange. It only ever
- * brightens, so a correctly exposed slip is left alone.
+ * so the cap has to be generous or warm photos stay orange.
+ *
+ * There is deliberately no black point. An earlier version also subtracted
+ * each channel's 2nd-percentile value, the way a generic "auto levels" does,
+ * and on a Genius slip that is ruinous: two fifths of the slip is the mid-grey
+ * header and footer, so the darkest 2% of pixels sits INSIDE those bands. The
+ * subtraction dragged the bands down to black — navy, in fact, as the three
+ * channels were cut by different amounts — and stretched whatever sensor noise
+ * or JPEG blocking was in them across the whole tonal range. A screenshot of a
+ * slip came out near-black and a photo came out speckled.
+ *
+ * It only ever brightens, so a correctly exposed slip, or a screenshot whose
+ * white is already white, is returned untouched.
  */
-export function autoLevels(img, { lowPct = 0.02, highPct = 0.97, maxGain = 3.6 } = {}) {
+export function autoLevels(img, { whitePct = 0.97, target = 248, maxGain = 3.6 } = {}) {
   const d = img.data, n = img.width * img.height;
 
   for (let ch = 0; ch < 3; ch++) {
     const hist = new Uint32Array(256);
     for (let i = 0, p = ch; i < n; i++, p += 4) hist[d[p]]++;
 
-    let lo = 0, hi = 255, acc = 0;
-    for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= n * lowPct) { lo = v; break; } }
-    acc = 0;
-    for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= n * highPct) { hi = v; break; } }
+    let hi = 255, acc = 0;
+    for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= n * whitePct) { hi = v; break; } }
 
-    if (hi - lo < 12) continue;                     // flat channel: leave it alone
-    let gain = 245 / (hi - lo);
-    if (gain > maxGain) gain = maxGain;
-    if (gain < 1) gain = 1;                         // only ever brighten
+    if (hi < 24) continue;                          // no paper to speak of: leave it
+    const gain = Math.min(maxGain, target / hi);
+    if (gain <= 1.02) continue;                     // already white
 
     const lut = new Uint8ClampedArray(256);
-    for (let v = 0; v < 256; v++) lut[v] = (v - lo) * gain;
+    for (let v = 0; v < 256; v++) lut[v] = v * gain;
     for (let i = 0, p = ch; i < n; i++, p += 4) d[p] = lut[d[p]];
   }
 
