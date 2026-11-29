@@ -1,6 +1,6 @@
 /* ============================================================================
    Genius Premium Tuition — TLC Slip Hand-in
-   app.js — sign-in, the four tabs, and everything that is not detection.
+   app.js — sign-in, the six tabs, and everything that is not detection.
 
    WHAT CHANGED FROM THE ORIGINAL
    The first version of this app was a single form: upload a scan of the whole
@@ -24,12 +24,15 @@ import {
 
 import {
   initStore, listSlips, listMonths, deleteSlip, saveSlip, todayISO,
+  updateSlip, reorderSlips, clearSlipOrder, slipChrono,
   saveAppendix, listAppendices, deleteAppendix, reorderAppendices,
   loadProfile, saveProfile, encodeSlip, dataUrlBytes,
 } from './js/store.js';
 import { initCapture, suspendCapture } from './js/capture.js';
 import { shareSlip, copyCaption, longDate } from './js/share.js';
-import { renderSlip, loadImage, fontsReady } from './js/digital.js';
+import { renderSlip, loadImage, fontsReady, PAGE } from './js/digital.js';
+import { outputImage, amendedCanvas, autoAlign, overlayOf, isExact } from './js/amend.js';
+import { makeSortable } from './js/sortable.js';
 import { buildHandInPdf, MAX_SYNDICATES, sanitizeFilename } from './js/compile.js';
 
 const $ = (id) => document.getElementById(id);
@@ -54,6 +57,65 @@ function formatDayOnly(value) {
   if (!value) return '';
   const d = Number((value.split('-'))[2]);
   return d ? String(d) : '';
+}
+
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/** "2026-11-01" → "Sun, 01 Nov" — the way the portal's lesson list writes it. */
+function portalDate(iso) {
+  const [y, m, d] = String(iso || '').split('-').map(Number);
+  if (!y || !m || !d) return '';
+  const day = DAYS[new Date(y, m - 1, d).getDay()];
+  return `${day}, ${String(d).padStart(2, '0')} ${MONTHS[m - 1].slice(0, 3)}`;
+}
+
+/** "09:40" → 580. Null when it is not a time. */
+function minutesOf(time) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(time || '');
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+}
+
+/** Hours between two times, or null if either is missing or they run backwards. */
+function hoursBetween(from, to) {
+  const a = minutesOf(from);
+  const b = minutesOf(to);
+  if (a == null || b == null || b <= a) return null;
+  return (b - a) / 60;
+}
+
+/** 1.5 → "1.5", 0.25 → "0.25", 1 → "1". */
+const fmtHours = (n) => String(+Number(n).toFixed(2));
+
+/** "09:40" + 15 → "09:55". */
+function addMinutes(time, mins) {
+  const start = minutesOf(time);
+  if (start == null) return '';
+  const t = (start + mins) % (24 * 60);
+  return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+}
+
+/** "09:40–10:40", or '' when the slip has no times recorded. */
+function timeRange(meta) {
+  const m = meta || {};
+  return m.timeFrom && m.timeTo ? `${m.timeFrom}–${m.timeTo}` : '';
+}
+
+/** A slip's length in hours: from its times when it has them, else as entered. */
+function slipHours(slip) {
+  const m = slip.meta || {};
+  const fromTimes = hoursBetween(m.timeFrom, m.timeTo);
+  if (fromTimes != null) return fromTimes;
+  return parseFloat(String(m.hours || '').replace(',', '.')) || 0;
+}
+
+/** Keep an Hours box in step with its two time boxes. */
+function linkHours(fromId, toId, hoursId) {
+  const sync = () => {
+    const h = hoursBetween($(fromId).value, $(toId).value);
+    if (h != null) $(hoursId).value = fmtHours(h);
+  };
+  $(fromId).addEventListener('input', sync);
+  $(toId).addEventListener('input', sync);
 }
 
 const escapeHtml = (s) => String(s == null ? '' : s)
@@ -88,6 +150,7 @@ const app = {
   appendices: [],
   pads: {},                 // SignaturePad instances, by canvas id
   lastSaved: null,
+  tab: 'capture',
 };
 
 /* ────────────────────────────────────────────────────────────────────────
@@ -139,9 +202,11 @@ const resizeAllPads = () => Object.values(app.pads).forEach((p) => p._resize && 
    Tabs
    ──────────────────────────────────────────────────────────────────────── */
 
-const TABS = ['capture', 'month', 'digital', 'compile'];
+const TABS = ['capture', 'month', 'digital', 'pact', 'compile', 'crosscheck'];
 
 function selectTab(which) {
+  app.tab = which;
+  document.body.dataset.tab = which;       // the print stylesheet keys off this
   TABS.forEach((key) => {
     const on = key === which;
     const tab = $(`tab-${key}`);
@@ -156,14 +221,18 @@ function selectTab(which) {
   if (which !== 'capture') suspendCapture();
   if (which === 'month') refreshMonth();
   if (which === 'compile') refreshCompile();
+  if (which === 'crosscheck') refreshCrossCheck();
   // Pads in a freshly revealed tab were 0x0 a moment ago.
   setTimeout(resizeAllPads, 40);
   if (which === 'digital') setTimeout(renderDigitalPreview, 60);
+  if (which === 'pact') setTimeout(renderPactPreview, 60);
 }
 
 /* ────────────────────────────────────────────────────────────────────────
    This month
    ──────────────────────────────────────────────────────────────────────── */
+
+const SOURCE_PILLS = { digital: 'Digital slip', pact: 'PACT' };
 
 async function refreshMonth() {
   const list = $('month-list');
@@ -171,6 +240,7 @@ async function refreshMonth() {
   if (!app.user) { list.innerHTML = ''; return; }
 
   list.innerHTML = '<p class="muted">Loading…</p>';
+  $('month-order').hidden = true;
   try {
     await refreshMonthPicker();
     app.slips = await listSlips(app.month);
@@ -187,7 +257,7 @@ async function refreshMonth() {
     return;
   }
 
-  const hours = app.slips.reduce((a, s) => a + (parseFloat((s.meta || {}).hours) || 0), 0);
+  const hours = app.slips.reduce((a, s) => a + slipHours(s), 0);
   const bytes = app.slips.reduce((a, s) => a + dataUrlBytes(s.image), 0);
   summary.textContent =
     `${app.slips.length} slip${app.slips.length === 1 ? '' : 's'}`
@@ -196,36 +266,100 @@ async function refreshMonth() {
 
   list.innerHTML = app.slips.map((s) => {
     const m = s.meta || {};
-    const detail = [m.student, m.subject, m.hours ? `${m.hours}h` : ''].filter(Boolean).join(' · ');
+    const when = [longDate(s.date), timeRange(m) || (m.hours ? `${m.hours}h` : '')]
+      .filter(Boolean).join(' · ');
+    const detail = [m.student, m.subject].filter(Boolean).join(' · ');
+    const pills = [
+      SOURCE_PILLS[s.source] ? `<span class="pill">${SOURCE_PILLS[s.source]}</span>` : '',
+      overlayOf(s) ? '<span class="pill pill-gold">Corrected</span>' : '',
+    ].join('');
     return `
       <article class="slip-card" data-id="${escapeHtml(s.id)}">
-        <img class="slip-thumb" src="${s.image}" alt="Slip for ${escapeHtml(longDate(s.date))}" loading="lazy" />
+        <button type="button" class="drag-handle" aria-label="Move the slip for ${escapeHtml(longDate(s.date))}. Drag, or use the up and down arrow keys."><span aria-hidden="true">⠿</span></button>
+        <img class="slip-thumb" src="${s.image}" alt="Slip for ${escapeHtml(longDate(s.date))}" loading="lazy" draggable="false" />
         <div class="slip-body">
-          <p class="slip-date">${escapeHtml(longDate(s.date))}</p>
+          <p class="slip-date">${escapeHtml(when)}</p>
           <p class="slip-detail">${escapeHtml(detail || 'No details entered')}</p>
-          ${s.source === 'digital' ? '<span class="pill">Digital slip</span>' : ''}
+          ${pills}
         </div>
         <div class="slip-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-act="edit">Edit</button>
           <button type="button" class="btn btn-ghost btn-sm" data-act="share">Send</button>
           <button type="button" class="btn btn-ghost btn-sm" data-act="copy">Copy caption</button>
           <button type="button" class="btn btn-ghost btn-sm btn-danger" data-act="delete">Delete</button>
         </div>
       </article>`;
   }).join('');
+
+  updateOrderControls();
+  showCorrectedThumbs(list);
 }
 
+/** Swap in the corrected picture for any slip that has a correction on it.
+    Doing it now also warms the cache, so "Send" has the image ready and does
+    not spend the tap's user-gesture waiting for one to render. */
+function showCorrectedThumbs(list) {
+  app.slips.filter(overlayOf).forEach(async (slip) => {
+    try {
+      const url = await outputImage(slip);
+      const card = list.querySelector(`.slip-card[data-id="${CSS.escape(slip.id)}"] .slip-thumb`);
+      if (card) card.src = url;
+    } catch (e) {
+      console.warn('Could not draw the correction on slip', slip.id, e);
+    }
+  });
+}
+
+function updateOrderControls() {
+  $('month-order').hidden = app.slips.length < 2;
+  $('month-order-reset').hidden = !app.slips.some((s) => typeof s.order === 'number');
+}
+
+/** A slip was dragged: `ids` is the month's new order, top to bottom. */
+async function onSlipsReordered(ids) {
+  const byId = new Map(app.slips.map((s) => [s.id, s]));
+  app.slips = ids.map((id, i) => ({ ...byId.get(id), order: i }));
+  updateOrderControls();
+  try {
+    await reorderSlips(ids);
+    toast('Order saved ✓');
+  } catch (err) {
+    console.error(err);
+    toast('The new order could not be saved.');
+    refreshMonth();
+  }
+}
+
+async function resetSlipOrder() {
+  try {
+    await clearSlipOrder(app.slips.map((s) => s.id));
+    toast('Back in date order');
+  } catch (err) {
+    console.error(err);
+    toast('Could not reset the order.');
+  }
+  refreshMonth();
+}
+
+/** Fill both month dropdowns (This month, Cross check) from what is stored. */
 async function refreshMonthPicker() {
-  const picker = $('month-picker');
   const months = await listMonths();
   const known = new Set(months.map((m) => m.month));
   known.add(app.month);
 
   const options = [...known].sort().reverse();
-  picker.innerHTML = options.map((m) => {
+  const html = options.map((m) => {
     const found = months.find((x) => x.month === m);
     const count = found ? ` (${found.count})` : '';
     return `<option value="${m}"${m === app.month ? ' selected' : ''}>${formatPayMonth(m)}${count}</option>`;
   }).join('');
+  $('month-picker').innerHTML = html;
+  $('xc-month').innerHTML = html;
+}
+
+/** The slip as it should be sent or printed — corrections drawn on. */
+async function forOutput(slip) {
+  return { ...slip, image: await outputImage(slip) };
 }
 
 async function onMonthListClick(e) {
@@ -235,8 +369,10 @@ async function onMonthListClick(e) {
   const slip = app.slips.find((s) => s.id === card.dataset.id);
   if (!slip) return;
 
-  if (btn.dataset.act === 'share') {
-    toast(await shareSlip(slip, app.tutorName));
+  if (btn.dataset.act === 'edit') {
+    openEdit(slip);
+  } else if (btn.dataset.act === 'share') {
+    toast(await shareSlip(await forOutput(slip), app.tutorName));
   } else if (btn.dataset.act === 'copy') {
     toast(await copyCaption(slip, app.tutorName));
   } else if (btn.dataset.act === 'delete') {
@@ -362,6 +498,455 @@ function resetDigital() {
 }
 
 /* ────────────────────────────────────────────────────────────────────────
+   Editing a saved slip
+
+   The stored photo is never altered. A changed time or date is kept in the
+   slip's details and, when asked, drawn over the old one whenever the slip is
+   shown, sent or printed — see js/amend.js.
+   ──────────────────────────────────────────────────────────────────────── */
+
+/* The strip of the slip shown in the dialog: rows 1-3, where the date, times,
+   subject, hours and student are. Big enough to read the handwriting. */
+const EDIT_VIEW = { y0: 102, y1: 204 };
+
+let edit = null;      // { slip, img, exact, dx, dy, hadTime, touchedTime }
+
+async function openEdit(slip) {
+  const m = slip.meta || {};
+  const o = m.overlay || {};
+
+  $('edit-title').textContent = `Edit slip — ${longDate(slip.date)}`;
+  $('edit-date').value = slip.date || '';
+  $('edit-from').value = m.timeFrom || '';
+  $('edit-to').value = m.timeTo || '';
+  $('edit-hours').value = m.hours || '';
+  $('edit-subject').value = m.subject || '';
+  $('edit-student').value = m.student || '';
+  $('edit-cover-time').checked = !!o.time;
+  $('edit-cover-date').checked = !!o.date;
+  clearError('edit-error');
+
+  const exact = isExact(slip);
+  $('edit-photo-opts').hidden = exact;
+  $('edit-exact-note').hidden = !exact;
+
+  edit = {
+    slip,
+    img: null,
+    exact,
+    dx: o.dx || 0,
+    dy: o.dy || 0,
+    hadTime: !!(m.timeFrom && m.timeTo),
+    touchedTime: false,
+  };
+
+  $('edit-dialog').showModal();
+  try {
+    await fontsReady();
+    const img = await loadImage(slip.image);
+    if (!edit || edit.slip !== slip) return;
+    edit.img = img;
+    // First correction on a photographed slip: find where its boxes really
+    // are, so the patch starts in the right place. A placement the tutor has
+    // already saved is left exactly where they put it.
+    if (!exact && !overlayOf(slip)) Object.assign(edit, autoAlign(img));
+    renderEditPreview();
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+/** The slip as the form currently describes it. */
+function editDraft() {
+  const s = edit.slip;
+  const m = s.meta || {};
+  const prev = m.overlay || {};
+
+  const date = $('edit-date').value || s.date;
+  const meta = {
+    ...m,
+    timeFrom: $('edit-from').value,
+    timeTo: $('edit-to').value,
+    hours: $('edit-hours').value.trim(),
+    subject: $('edit-subject').value.trim(),
+    student: $('edit-student').value.trim(),
+  };
+
+  const changed = (k) => (meta[k] || '') !== (m[k] || '');
+  const overlay = edit.exact
+    // The app drew this slip, so the picture must keep saying what the details
+    // say: anything that has ever been changed stays patched.
+    ? {
+      time: !!prev.time || changed('timeFrom') || changed('timeTo') || changed('hours'),
+      date: !!prev.date || date !== s.date,
+      subject: !!prev.subject || changed('subject'),
+      student: !!prev.student || changed('student'),
+    }
+    : {
+      time: $('edit-cover-time').checked,
+      date: $('edit-cover-date').checked,
+      dx: +edit.dx.toFixed(2),
+      dy: +edit.dy.toFixed(2),
+    };
+
+  if (overlay.time || overlay.date || overlay.subject || overlay.student) meta.overlay = overlay;
+  else delete meta.overlay;
+
+  return { ...s, date, meta };
+}
+
+function renderEditPreview() {
+  if (!edit || !edit.img) return;
+  const draft = editDraft();
+  const full = amendedCanvas(edit.img, draft);
+
+  const canvas = $('edit-preview');
+  const s = full.width / PAGE.w;
+  canvas.width = full.width;
+  canvas.height = Math.round((EDIT_VIEW.y1 - EDIT_VIEW.y0) * s);
+  canvas.getContext('2d').drawImage(
+    full, 0, EDIT_VIEW.y0 * s, full.width, canvas.height, 0, 0, canvas.width, canvas.height);
+
+  const movable = !edit.exact && !!overlayOf(draft);
+  canvas.classList.toggle('is-movable', movable);
+  $('edit-drag-hint').hidden = !movable;
+}
+
+/** On a photographed slip, ticking "print over" is the tutor's call — but if
+    a time that was already on record is being changed, it is almost certainly
+    what they want, so tick it for them until they say otherwise. */
+function onEditTimeInput() {
+  if (!edit) return;
+  if (!edit.exact && edit.hadTime && !edit.touchedTime) {
+    const m = edit.slip.meta || {};
+    $('edit-cover-time').checked = !!(m.overlay || {}).time
+      || $('edit-from').value !== (m.timeFrom || '')
+      || $('edit-to').value !== (m.timeTo || '');
+  }
+  renderEditPreview();
+}
+
+function closeEdit() {
+  edit = null;
+  if ($('edit-dialog').open) $('edit-dialog').close();
+}
+
+async function saveEdit(e) {
+  e.preventDefault();
+  if (!edit) return;
+  clearError('edit-error');
+
+  if (!$('edit-date').value) { showError('edit-error', 'Choose the lesson date.'); return; }
+  const from = $('edit-from').value;
+  const to = $('edit-to').value;
+  if (!!from !== !!to) { showError('edit-error', 'Enter both a start and an end time, or leave both empty.'); return; }
+  if (from && to && hoursBetween(from, to) == null) {
+    showError('edit-error', 'The end time needs to be after the start time.');
+    return;
+  }
+  if (!edit.exact && $('edit-cover-time').checked && !from) {
+    showError('edit-error', 'Enter the time you want printed over the slip.');
+    return;
+  }
+
+  const { slip } = edit;
+  const draft = editDraft();
+  const patch = { date: draft.date, meta: draft.meta };
+  // A new date means a new place in the month. Dropping the slip's dragged
+  // position lets it settle where its date puts it.
+  const dateChanged = draft.date !== slip.date;
+  if (dateChanged) patch.order = null;
+
+  const btn = $('edit-save');
+  btn.disabled = true;
+  try {
+    await updateSlip(slip.id, patch);
+    closeEdit();
+    const moved = draft.date.slice(0, 7) !== app.month;
+    toast(moved ? `Saved — moved to ${formatPayMonth(draft.date.slice(0, 7))}` : 'Slip updated ✓');
+    if (app.tab === 'crosscheck') refreshCrossCheck(); else refreshMonth();
+  } catch (err) {
+    console.error(err);
+    showError('edit-error', `Could not save. ${err.message || ''}`.trim());
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/** Slide the patch around by dragging the preview. */
+function wireEditPreviewDrag() {
+  const canvas = $('edit-preview');
+  let last = null;
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (!edit || !canvas.classList.contains('is-movable')) return;
+    e.preventDefault();
+    last = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    try { canvas.setPointerCapture(e.pointerId); } catch { /* fine */ }
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!last || !edit || e.pointerId !== last.id) return;
+    const perPx = PAGE.w / canvas.clientWidth;        // slip points per CSS pixel
+    const clamp = (v) => Math.max(-30, Math.min(30, v));
+    edit.dx = clamp(edit.dx + (e.clientX - last.x) * perPx);
+    edit.dy = clamp(edit.dy + (e.clientY - last.y) * perPx);
+    last.x = e.clientX; last.y = e.clientY;
+    renderEditPreview();
+  });
+  const stop = (e) => { if (last && e.pointerId === last.id) last = null; };
+  canvas.addEventListener('pointerup', stop);
+  canvas.addEventListener('pointercancel', stop);
+}
+
+/* ────────────────────────────────────────────────────────────────────────
+   Cross check slips
+
+   The month written out the way the portal lists lessons — date, time,
+   subject, student — so a tutor can run down both lists together and catch a
+   slip whose time does not match before it is handed in.
+   ──────────────────────────────────────────────────────────────────────── */
+
+async function refreshCrossCheck() {
+  const list = $('xc-list');
+  if (!app.user) { list.innerHTML = ''; return; }
+
+  list.innerHTML = '<p class="muted">Loading…</p>';
+  try {
+    await refreshMonthPicker();
+    app.slips = await listSlips(app.month);
+  } catch (e) {
+    console.error(e);
+    list.innerHTML = `<p class="field-error">Could not load your slips. ${escapeHtml(e.message || '')}</p>`;
+    return;
+  }
+  renderCrossCheck();
+}
+
+function renderCrossCheck() {
+  const list = $('xc-list');
+  const summary = $('xc-summary');
+  $('xc-print-title').textContent =
+    `Lesson slips — ${formatPayMonth(app.month)}${app.tutorName ? ` — ${app.tutorName}` : ''}`;
+
+  if (!app.slips.length) {
+    summary.textContent = '';
+    list.innerHTML = '<div class="empty"><p><strong>No slips saved for this month yet.</strong></p></div>';
+    return;
+  }
+
+  // Lesson order, like the portal — whatever order the hand-in is in.
+  const rows = [...app.slips].sort(slipChrono);
+  const hours = rows.reduce((a, s) => a + slipHours(s), 0);
+  const pacts = rows.filter((s) => s.source === 'pact').length;
+  const untimed = rows.filter((s) => !timeRange(s.meta)).length;
+
+  // The portal writes "40,75 hours, 35 lessons"; matching it makes the two
+  // totals comparable at a glance.
+  summary.innerHTML =
+    `<strong>${escapeHtml(fmtHours(hours).replace('.', ','))} hours</strong>, `
+    + `${rows.length} lesson${rows.length === 1 ? '' : 's'}`
+    + (pacts ? ` <span class="muted">(${pacts} of them PACT${pacts === 1 ? '' : 's'})</span>` : '')
+    + (untimed ? `<span class="xc-warn no-print"> · ${untimed} with no time yet</span>` : '');
+
+  list.innerHTML = rows.map((s) => {
+    const m = s.meta || {};
+    const what = [m.subject, m.student].filter(Boolean).join(' — ');
+    const range = timeRange(m);
+    return `
+      <div class="xc-row" data-id="${escapeHtml(s.id)}">
+        <span class="xc-date">${escapeHtml(portalDate(s.date))}</span>
+        <span class="xc-time${range ? '' : ' xc-warn'}">${escapeHtml(range || 'no time')}</span>
+        <span class="xc-what">${escapeHtml(what || 'No details entered')}${
+          overlayOf(s) ? ' <span class="pill pill-gold no-print">Corrected</span>' : ''}</span>
+        <button type="button" class="btn btn-ghost btn-sm no-print" data-act="edit">Edit</button>
+      </div>`;
+  }).join('');
+}
+
+function onCrossCheckClick(e) {
+  const btn = e.target.closest('[data-act="edit"]');
+  if (!btn) return;
+  const slip = app.slips.find((s) => s.id === btn.closest('.xc-row').dataset.id);
+  if (slip) openEdit(slip);
+}
+
+/* ────────────────────────────────────────────────────────────────────────
+   PACTs
+
+   A PACT needs a slip in the hand-in but not a lesson slip's detail: it is
+   always fifteen minutes, there are no lesson notes, and the student does not
+   sign. So one student and a list of dates and times is all that is asked for,
+   and one ordinary slip is made per line — from there on a PACT is stored,
+   listed, edited and compiled like any other slip.
+   ──────────────────────────────────────────────────────────────────────── */
+
+const PACT_MINUTES = 15;
+let pactRowSeq = 0;
+
+function addPactRow(time = '') {
+  const n = pactRowSeq++;
+  const row = document.createElement('div');
+  row.className = 'pact-row';
+  row.innerHTML = `
+    <div class="field">
+      <label for="pact-date-${n}">Date</label>
+      <input id="pact-date-${n}" class="pact-date" type="date" />
+    </div>
+    <div class="field">
+      <label for="pact-time-${n}">Start time</label>
+      <input id="pact-time-${n}" class="pact-time" type="time" value="${escapeHtml(time)}" />
+    </div>
+    <p class="pact-end muted" aria-live="polite"></p>
+    <button type="button" class="btn btn-ghost btn-sm btn-danger" data-act="remove" aria-label="Remove this date">✕</button>`;
+  $('pact-rows').appendChild(row);
+  updatePactRows();
+  return row;
+}
+
+const pactRows = () => Array.from(document.querySelectorAll('#pact-rows .pact-row')).map((row) => ({
+  row,
+  date: row.querySelector('.pact-date').value,
+  time: row.querySelector('.pact-time').value,
+}));
+
+function updatePactRows() {
+  const rows = pactRows();
+  rows.forEach(({ row, time }) => {
+    row.querySelector('.pact-end').textContent = time ? `to ${addMinutes(time, PACT_MINUTES)}` : '';
+    row.querySelector('[data-act="remove"]').disabled = rows.length === 1;
+  });
+  $('pact-save').textContent = rows.length === 1 ? 'Save PACT slip' : `Save ${rows.length} PACT slips`;
+}
+
+/** What goes on the slip for one date. */
+function pactSlipValues({ date, time }) {
+  return {
+    date,
+    timeFrom: time,
+    timeTo: addMinutes(time, PACT_MINUTES),
+    subject: $('pact-subject').value.trim() || 'PACT',
+    hours: fmtHours(PACT_MINUTES / 60),
+    student: $('pact-student').value.trim(),
+    tutor: $('pact-tutor').value.trim() || app.tutorName,
+    notes: '',
+    studentSig: null,
+  };
+}
+
+async function pactSignature() {
+  const pad = app.pads['pact-sig-tutor'];
+  return padHasInk(pad) ? loadImage(pad.toDataURL('image/png')) : null;
+}
+
+async function renderPactPreview() {
+  await fontsReady();
+  const first = pactRows()[0] || { date: '', time: '' };
+  const canvas = renderSlip({ ...pactSlipValues(first), tutorSig: await pactSignature() }, { width: 900 });
+  canvas.className = 'dig-preview-canvas';
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label', 'Preview of the first PACT slip');
+  const holder = $('pact-preview');
+  holder.innerHTML = '';
+  holder.appendChild(canvas);
+}
+
+function schedulePactPreview() {
+  clearTimeout(schedulePactPreview._t);
+  schedulePactPreview._t = setTimeout(renderPactPreview, 260);
+}
+
+function setPactStatus(msg, kind) {
+  const el = $('pact-status');
+  el.hidden = !msg;
+  el.className = 'status' + (kind ? ` ${kind}` : '');
+  el.textContent = msg || '';
+}
+
+function validatePacts() {
+  const problems = [];
+  const rows = pactRows();
+  if (!$('pact-student').value.trim()) problems.push('Enter the student’s name.');
+  if (!($('pact-tutor').value.trim() || app.tutorName)) problems.push('Enter the tutor’s name.');
+  rows.forEach((r, i) => {
+    if (!r.date || !r.time) problems.push(`Line ${i + 1} needs both a date and a start time.`);
+  });
+  const seen = new Set();
+  rows.forEach((r, i) => {
+    const key = `${r.date} ${r.time}`;
+    if (r.date && r.time && seen.has(key)) problems.push(`Line ${i + 1} repeats a date and time already listed.`);
+    seen.add(key);
+  });
+  if (!padHasInk(app.pads['pact-sig-tutor'])) problems.push('The tutor still needs to sign.');
+
+  const box = $('pact-error');
+  if (problems.length) {
+    box.hidden = false;
+    box.innerHTML = '<strong>Before these can be saved:</strong><ul>'
+      + problems.map((p) => `<li>${escapeHtml(p)}</li>`).join('') + '</ul>';
+    box.setAttribute('tabindex', '-1');
+    box.focus();
+    return null;
+  }
+  box.hidden = true;
+  return rows;
+}
+
+async function savePacts() {
+  const rows = validatePacts();
+  if (!rows) return;
+
+  const btn = $('pact-save');
+  btn.disabled = true;
+  let saved = 0;
+  try {
+    await fontsReady();
+    const tutorSig = await pactSignature();
+
+    for (const r of rows) {
+      setPactStatus(`Saving ${saved + 1} of ${rows.length}…`, 'busy');
+      const values = pactSlipValues(r);
+      const canvas = renderSlip({ ...values, tutorSig }, { width: 900 });
+      const { dataUrl } = encodeSlip(canvas);
+      app.lastSaved = await saveSlip({
+        image: dataUrl,
+        date: values.date,
+        source: 'pact',
+        width: canvas.width,
+        height: canvas.height,
+        meta: {
+          student: values.student,
+          subject: values.subject,
+          hours: values.hours,
+          timeFrom: values.timeFrom,
+          timeTo: values.timeTo,
+          notes: '',
+          tutor: values.tutor,
+        },
+      });
+      // Out of the form as soon as it is safely stored, so that if a later
+      // one fails, pressing Save again cannot store this one twice.
+      r.row.remove();
+      saved++;
+    }
+
+    const who = $('pact-student').value.trim();
+    setPactStatus(`✓ ${saved} PACT slip${saved === 1 ? '' : 's'} saved for ${who}. `
+      + 'Add more dates above, or change the name for another student.', 'done');
+    toast(`${saved} PACT slip${saved === 1 ? '' : 's'} saved ✓`);
+  } catch (e) {
+    console.error(e);
+    setPactStatus(`${saved ? `${saved} saved, then it stopped. ` : ''}`
+      + `Could not save: ${e.message || 'unexpected error'}`, 'error');
+  } finally {
+    if (!pactRows().length) addPactRow();
+    updatePactRows();
+    renderPactPreview();
+    refreshMonthPicker().catch(() => {});
+    btn.disabled = false;
+  }
+}
+
+/* ────────────────────────────────────────────────────────────────────────
    Compile
    ──────────────────────────────────────────────────────────────────────── */
 
@@ -379,7 +964,7 @@ async function refreshCompile() {
 
   const n = app.slips.length;
   $('cmp-slip-count').textContent = n
-    ? `${n} saved slip${n === 1 ? '' : 's'} will be added after the cover page, in date order.`
+    ? `${n} saved slip${n === 1 ? '' : 's'} will be added after the cover page, in the order shown on “This month”.`
     : 'No saved slips for this month — either capture some, or attach a scanned PDF below.';
 
   renderAppendixList();
@@ -570,9 +1155,12 @@ async function generate(e) {
   try {
     try { await saveProfile({ name: cover.name }); } catch { /* not fatal */ }
 
+    // Each slip goes in as it should print — corrected times drawn over the old.
+    const slips = cover.scanned ? [] : await Promise.all(app.slips.map(forOutput));
+
     const bytes = await buildHandInPdf({
       cover,
-      slips: cover.scanned ? [] : app.slips,
+      slips,
       appendices: app.appendices,
       scannedFile: cover.scanned,
       onProgress: (m) => setCompileStatus(m, 'busy'),
@@ -633,6 +1221,7 @@ async function onSignedIn(firebaseApp, user) {
 
   if (!$('cmp-name').value) $('cmp-name').value = app.tutorName;
   if (!$('dig-tutor').value) $('dig-tutor').value = app.tutorName;
+  if (!$('pact-tutor').value) $('pact-tutor').value = app.tutorName;
 
   refreshMonth();
 }
@@ -720,6 +1309,8 @@ function init() {
     },
   });
 
+  linkHours('cap-from', 'cap-to', 'cap-hours');
+
   $('cap-share').addEventListener('click', async () => {
     if (app.lastSaved) toast(await shareSlip(app.lastSaved, app.tutorName));
   });
@@ -733,9 +1324,61 @@ function init() {
   });
   $('month-list').addEventListener('click', onMonthListClick);
   $('month-refresh').addEventListener('click', refreshMonth);
+  $('month-order-reset').addEventListener('click', resetSlipOrder);
+  makeSortable($('month-list'), {
+    item: '.slip-card',
+    handle: '.drag-handle',
+    idOf: (el) => el.dataset.id,
+    onChange: onSlipsReordered,
+  });
+
+  // Editing a saved slip
+  $('edit-form').addEventListener('submit', saveEdit);
+  $('edit-cancel').addEventListener('click', closeEdit);
+  $('edit-dialog').addEventListener('close', () => { edit = null; });
+  linkHours('edit-from', 'edit-to', 'edit-hours');
+  ['edit-from', 'edit-to'].forEach((id) => $(id).addEventListener('input', onEditTimeInput));
+  ['edit-date', 'edit-hours', 'edit-subject', 'edit-student', 'edit-cover-date']
+    .forEach((id) => $(id).addEventListener('input', renderEditPreview));
+  $('edit-cover-time').addEventListener('change', () => {
+    if (edit) edit.touchedTime = true;
+    renderEditPreview();
+  });
+  wireEditPreviewDrag();
+
+  // Cross check
+  $('xc-month').addEventListener('change', (e) => {
+    app.month = e.target.value;
+    refreshCrossCheck();
+  });
+  $('xc-list').addEventListener('click', onCrossCheckClick);
+  $('xc-print').addEventListener('click', () => window.print());
+
+  // PACTs
+  makePad('pact-sig-tutor', 'pact-sig-tutor-clear');
+  addPactRow();
+  $('pact-add-row').addEventListener('click', () => {
+    const rows = pactRows();
+    const row = addPactRow(rows.length ? rows[rows.length - 1].time : '');
+    row.querySelector('.pact-date').focus();
+  });
+  $('pact-rows').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-act="remove"]');
+    if (!btn) return;
+    btn.closest('.pact-row').remove();
+    updatePactRows();
+    schedulePactPreview();
+  });
+  $('pact-rows').addEventListener('input', () => { updatePactRows(); schedulePactPreview(); });
+  ['pact-student', 'pact-subject', 'pact-tutor']
+    .forEach((id) => $(id).addEventListener('input', schedulePactPreview));
+  app.pads['pact-sig-tutor'].addEventListener('endStroke', schedulePactPreview);
+  $('pact-sig-tutor-clear').addEventListener('click', schedulePactPreview);
+  $('pact-save').addEventListener('click', savePacts);
 
   // Digital slip
   $('dig-date').value = todayISO();
+  linkHours('dig-from', 'dig-to', 'dig-hours');
   makePad('dig-sig-student', 'dig-sig-student-clear');
   makePad('dig-sig-tutor', 'dig-sig-tutor-clear');
   ['dig-date', 'dig-from', 'dig-to', 'dig-subject', 'dig-hours', 'dig-student', 'dig-tutor', 'dig-notes']

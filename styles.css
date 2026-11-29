@@ -787,3 +787,201 @@ input[type="month"]::-webkit-calendar-picker-indicator { filter: invert(0.85); c
   .details-thumb { width: 110px; }
   .tab { font-size: 0.8rem; padding: 10px 10px; }
 }
+
+/* ══════════════════════════════════════════════════════════════════════════
+   EDITING, CROSS CHECK, PACTs AND REORDERING
+   ══════════════════════════════════════════════════════════════════════════ */
+
+/* Time pickers, dropdowns and text areas in the same dress as the other
+   inputs — the cross-check and PACT screens lean on all three. */
+input[type="time"],
+select,
+textarea {
+  font-size: 1rem;
+  color: var(--text);
+  background: var(--input-bg);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-sm);
+  padding: 11px 12px;
+  width: 100%;
+  transition: border-color .12s, box-shadow .12s;
+}
+select:focus-visible,
+textarea:focus-visible {
+  outline: none;
+  border-color: var(--gold);
+  box-shadow: var(--focus);
+}
+input[type="time"]::-webkit-calendar-picker-indicator { filter: invert(0.85); cursor: pointer; }
+textarea { resize: vertical; }
+select option { background: var(--panel); color: var(--text); }
+
+.pill-gold { background: rgba(212, 175, 55, 0.16); color: var(--gold); }
+.pill + .pill { margin-left: 4px; }
+.status.error { background: rgba(255, 107, 94, 0.10); border-color: rgba(255, 107, 94, 0.4); color: #ff8b80; }
+.print-only { display: none; }
+
+/* ── Dragging slips into order ────────────────────────────────────────── */
+.month-order {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 6px;
+}
+.month-order .field-hint { margin: 0; }
+.month-order .btn { flex: 0 0 auto; }
+.grip-glyph { color: var(--gold); font-size: 1.05em; }
+
+.drag-handle {
+  flex: 0 0 auto;
+  align-self: stretch;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  margin: -6px -4px -6px -6px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-2);
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: grab;
+  touch-action: none;             /* a drag on the handle must not scroll the page */
+  -webkit-user-select: none;
+  user-select: none;
+  transition: color .12s, background .12s;
+}
+.drag-handle:hover { color: var(--gold); background: rgba(255, 255, 255, 0.05); }
+.drag-handle:focus-visible { outline: none; box-shadow: var(--focus); color: var(--gold); }
+
+.slip-card.is-dragging {
+  position: relative;
+  z-index: 5;
+  border-color: var(--gold);
+  background: #232a36;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55);
+  cursor: grabbing;
+}
+.slip-card.is-dragging .drag-handle { cursor: grabbing; color: var(--gold); }
+.slip-list.is-sorting { -webkit-user-select: none; user-select: none; }
+
+/* ── The edit dialog ──────────────────────────────────────────────────── */
+.dialog {
+  width: min(560px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 20px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+  overflow-y: auto;
+}
+.dialog::backdrop { background: rgba(5, 6, 8, 0.72); }
+.dialog .card-title { margin: 0 0 4px; font-size: 1.15rem; }
+.dialog .subhead { margin-top: 10px; }
+.dialog .actions { margin-top: 16px; }
+
+.edit-preview {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: var(--shadow);
+}
+.edit-preview.is-movable { cursor: move; touch-action: none; }
+.edit-grid { margin-top: 16px; }
+
+.edit-opts { display: grid; gap: 8px; margin-top: 16px; }
+.check {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 500;
+  color: var(--text);
+  cursor: pointer;
+}
+.check input { flex: 0 0 auto; width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--gold); }
+
+/* ── Cross check slips ────────────────────────────────────────────────── */
+.xc-summary { margin: 16px 0 6px; font-size: 0.95rem; color: var(--muted); }
+.xc-summary strong { color: var(--text); }
+.xc-warn { color: #ff9f43; }
+
+.xc-list { border-top: 1px solid var(--border); }
+.xc-row {
+  display: grid;
+  grid-template-columns: 6.6em 7.4em 1fr auto;
+  gap: 14px;
+  align-items: center;
+  padding: 9px 2px;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.9rem;
+}
+.xc-date { color: var(--muted); white-space: nowrap; }
+.xc-time { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.xc-time.xc-warn { font-weight: 600; font-style: italic; }
+.xc-what { min-width: 0; }
+
+/* ── PACTs ────────────────────────────────────────────────────────────── */
+.pact-rows { display: grid; gap: 10px; margin-bottom: 12px; }
+.pact-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 4.6em auto;
+  gap: 10px;
+  align-items: end;
+}
+.pact-end { margin: 0 0 12px; font-size: 0.82rem; white-space: nowrap; }
+.pact-row .btn { margin-bottom: 5px; }
+.pact-sig { margin-top: 20px; }
+.pact-sig .signature-pad { height: 150px; }
+#panel-pact .actions { margin-top: 18px; }
+
+@media (max-width: 640px) {
+  .month-order { flex-direction: column; align-items: flex-start; }
+  .xc-row { grid-template-columns: 6.2em 1fr auto; row-gap: 2px; }
+  .xc-what { grid-column: 1 / 3; grid-row: 2; color: var(--muted); }
+  .xc-row .btn { grid-row: 1 / 3; grid-column: 3; }
+  .pact-row { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) auto; gap: 8px; }
+  .pact-row input { padding-left: 9px; padding-right: 6px; }
+  /* Keep the thumbnail and the details side by side; only the buttons wrap. */
+  .slip-body { flex: 1 1 0; }
+  .slip-date { overflow-wrap: anywhere; }
+  .pact-end { grid-column: 1 / -1; grid-row: 2; margin: -4px 0 0; }
+}
+
+/* ── Printing the cross-check list ────────────────────────────────────── */
+@media print {
+  body[data-tab="crosscheck"] { background: #fff; color: #000; }
+  body[data-tab="crosscheck"] .site-header,
+  body[data-tab="crosscheck"] .tabs,
+  body[data-tab="crosscheck"] .site-footer,
+  body[data-tab="crosscheck"] .app-credits,
+  body[data-tab="crosscheck"] .toast,
+  body[data-tab="crosscheck"] .skip-link,
+  body[data-tab="crosscheck"] .no-print { display: none !important; }
+
+  body[data-tab="crosscheck"] .page { max-width: none; padding: 0; }
+  body[data-tab="crosscheck"] .card { background: none; border: 0; box-shadow: none; padding: 0; margin: 0; }
+  body[data-tab="crosscheck"] .print-only { display: block; margin: 0 0 4pt; font-size: 14pt; color: #000; }
+  body[data-tab="crosscheck"] .xc-summary,
+  body[data-tab="crosscheck"] .xc-summary strong,
+  body[data-tab="crosscheck"] .xc-summary .muted,
+  body[data-tab="crosscheck"] .xc-date,
+  body[data-tab="crosscheck"] .xc-time,
+  body[data-tab="crosscheck"] .xc-what { color: #000; }
+  body[data-tab="crosscheck"] .xc-list { border-color: #999; }
+  body[data-tab="crosscheck"] .xc-row {
+    grid-template-columns: 6.6em 7.4em 1fr;
+    border-color: #ccc;
+    padding: 5pt 0;
+    font-size: 10.5pt;
+    break-inside: avoid;
+  }
+  body[data-tab="crosscheck"] .xc-what { grid-column: auto; grid-row: auto; }
+}

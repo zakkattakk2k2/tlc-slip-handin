@@ -63,6 +63,11 @@ export const FIRESTORE_STUB = `
     return { exists: () => data !== undefined, data: () => data, id: ref.path.split('/').pop() };
   }
   export async function deleteDoc(ref) { DB.delete(ref.path); }
+  export async function updateDoc(ref, patch) {
+    const cur = DB.get(ref.path);
+    if (cur === undefined) throw new Error('No document to update: ' + ref.path);
+    DB.set(ref.path, { ...cur, ...JSON.parse(JSON.stringify(patch)) });
+  }
 
   export async function getDocs(target) {
     const path = target.path;
@@ -86,10 +91,12 @@ export const FIRESTORE_STUB = `
     const ops = [];
     return {
       set(ref, data) { ops.push(['set', ref, data]); return this; },
+      update(ref, data) { ops.push(['upd', ref, data]); return this; },
       delete(ref) { ops.push(['del', ref]); return this; },
       async commit() {
         for (const [kind, ref, data] of ops) {
           if (kind === 'set') DB.set(ref.path, JSON.parse(JSON.stringify(data)));
+          else if (kind === 'upd') DB.set(ref.path, { ...DB.get(ref.path), ...JSON.parse(JSON.stringify(data)) });
           else DB.delete(ref.path);
         }
       },

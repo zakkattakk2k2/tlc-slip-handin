@@ -64,7 +64,7 @@ export const FIELDS = {
    code below reads in the same units as the measurements above.
    ──────────────────────────────────────────────────────────────────────── */
 
-function makePainter(ctx, s) {
+export function makePainter(ctx, s) {
   const P = (v) => v * s;
 
   return {
@@ -183,7 +183,7 @@ function drawLogo(p, ctx, s) {
    ──────────────────────────────────────────────────────────────────────── */
 
 /** Shrink text until it fits a box. Long subject names should not overflow. */
-function fitText(ctx, str, maxWidthPt, s, startSize, weight) {
+export function fitText(ctx, str, maxWidthPt, s, startSize, weight) {
   let size = startSize;
   const family = 'Montserrat, Arial, Helvetica, sans-serif';
   while (size > 4.5) {
@@ -228,6 +228,56 @@ export function splitDate(iso) {
   const [y, m, d] = String(iso || '').split('-');
   if (!y || !m || !d) return ['', '', ''];
   return [d, m, y.slice(2)];
+}
+
+/* ────────────────────────────────────────────────────────────────────────
+   The fill-in parts of the form.
+
+   Exported one by one because they are drawn in two places: here, for a whole
+   digital slip, and in amend.js, which prints a corrected time or date over a
+   slip that is already saved. Sharing them is what makes a correction land in
+   exactly the same place, at the same size, as the original.
+   ──────────────────────────────────────────────────────────────────────── */
+
+/** Row 1, left: the date in its three cells. */
+export function drawDateCells(p, iso) {
+  const F = FIELDS;
+  for (const cell of F.dateCells) {
+    p.rect(cell.x0, F.row1.y0, cell.x1, F.row1.y1, { stroke: BRAND.rule });
+  }
+  const dateParts = splitDate(iso);
+  F.dateCells.forEach((cell, i) => {
+    p.text(dateParts[i], (cell.x0 + cell.x1) / 2, F.row1.y1 - 3.6,
+      { size: 8.4, weight: 600, align: 'center' });
+  });
+}
+
+/** Row 1, right: the two times, written around the printed "h". */
+export function drawTimes(p, timeFrom, timeTo) {
+  const F = FIELDS;
+  for (const t of [F.timeFrom, F.timeTo]) {
+    p.rect(t.x0, F.row1.y0, t.x1, F.row1.y1, { stroke: BRAND.rule });
+  }
+  p.line(F.dash.x - 3, (F.row1.y0 + F.row1.y1) / 2, F.dash.x + 3, (F.row1.y0 + F.row1.y1) / 2,
+    { stroke: BRAND.ink, lw: 1.1 });
+
+  const baseline1 = F.row1.y1 - 3.6;
+  [[F.timeFrom, timeFrom], [F.timeTo, timeTo]].forEach(([b, v]) => {
+    const mid = (b.x0 + b.x1) / 2;
+    p.text('h', mid, baseline1, { size: 8, weight: 400, align: 'center', colour: BRAND.ink });
+    const { h, m } = splitTime(v);
+    p.text(h, mid - 3.2, baseline1, { size: 8.4, weight: 600, align: 'right' });
+    p.text(m, mid + 3.2, baseline1, { size: 8.4, weight: 600, align: 'left' });
+  });
+}
+
+/** One of the boxes in rows 2-4, with whatever is written in it. */
+export function drawBoxText(p, ctx, s, b, value, { pad = 3.5, size = 9.5, weight = 600 } = {}) {
+  p.rect(b.x0, b.y0, b.x1, b.y1, { stroke: BRAND.rule });
+  if (!value) return;
+  const maxW = (b.x1 - b.x0) - pad * 2;
+  const fitted = fitText(ctx, String(value), maxW, s, size, weight);
+  p.text(value, b.x0 + pad, b.y1 - 8.0, { size: fitted, weight });
 }
 
 /* ────────────────────────────────────────────────────────────────────────
@@ -282,46 +332,15 @@ export function renderSlip(values = {}, { width = 900 } = {}) {
   const F = FIELDS;
   const box = (b) => p.rect(b.x0, b.y0, b.x1, b.y1, { stroke: BRAND.rule });
 
-  // Row 1: date cells
-  for (const cell of F.dateCells) {
-    p.rect(cell.x0, F.row1.y0, cell.x1, F.row1.y1, { stroke: BRAND.rule });
-  }
-  const dateParts = splitDate(values.date);
-  F.dateCells.forEach((cell, i) => {
-    p.text(dateParts[i], (cell.x0 + cell.x1) / 2, F.row1.y1 - 3.6,
-      { size: 8.4, weight: 600, align: 'center' });
-  });
-
-  // Row 1: the two times, written around the printed "h".
-  for (const t of [F.timeFrom, F.timeTo]) {
-    p.rect(t.x0, F.row1.y0, t.x1, F.row1.y1, { stroke: BRAND.rule });
-  }
-  p.line(F.dash.x - 3, (F.row1.y0 + F.row1.y1) / 2, F.dash.x + 3, (F.row1.y0 + F.row1.y1) / 2,
-    { stroke: BRAND.ink, lw: 1.1 });
-
-  const baseline1 = F.row1.y1 - 3.6;
-  [[F.timeFrom, values.timeFrom], [F.timeTo, values.timeTo]].forEach(([b, v]) => {
-    const mid = (b.x0 + b.x1) / 2;
-    p.text('h', mid, baseline1, { size: 8, weight: 400, align: 'center', colour: BRAND.ink });
-    const { h, m } = splitTime(v);
-    p.text(h, mid - 3.2, baseline1, { size: 8.4, weight: 600, align: 'right' });
-    p.text(m, mid + 3.2, baseline1, { size: 8.4, weight: 600, align: 'left' });
-  });
+  drawDateCells(p, values.date);
+  drawTimes(p, values.timeFrom, values.timeTo);
 
   // Rows 2-4
-  [F.subject, F.hours, F.student, F.studentSig, F.tutor, F.tutorSig].forEach(box);
-
-  const writeIn = (b, value, { pad = 3.5, size = 9.5, weight = 600 } = {}) => {
-    if (!value) return;
-    const maxW = (b.x1 - b.x0) - pad * 2;
-    const fitted = fitText(ctx, String(value), maxW, s, size, weight);
-    p.text(value, b.x0 + pad, b.y1 - 8.0, { size: fitted, weight });
-  };
-
-  writeIn(F.subject, values.subject);
-  writeIn(F.hours, values.hours ? String(values.hours) : '', { size: 9.5 });
-  writeIn(F.student, values.student);
-  writeIn(F.tutor, values.tutor);
+  drawBoxText(p, ctx, s, F.subject, values.subject);
+  drawBoxText(p, ctx, s, F.hours, values.hours ? String(values.hours) : '');
+  drawBoxText(p, ctx, s, F.student, values.student);
+  drawBoxText(p, ctx, s, F.tutor, values.tutor);
+  [F.studentSig, F.tutorSig].forEach(box);
 
   if (values.studentSig) p.image(values.studentSig, F.studentSig);
   if (values.tutorSig) p.image(values.tutorSig, F.tutorSig);

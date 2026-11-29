@@ -23,14 +23,51 @@ order, and any mission documents go on the end. One PDF, one download.
 Tutors who prefer to scan a whole month on the office copier can still do
 that — the **Hand in** tab accepts a scanned PDF in place of the saved slips.
 
-## The four tabs
+**Check it against the portal first.** **Cross check slips** writes the month
+out the way the portal lists lessons — date, time, subject, student — so the
+two can be read side by side. A slip whose time is wrong can be edited, and the
+corrected time is printed over the old one on the slip.
+
+## The six tabs
 
 | Tab | What happens there |
 |---|---|
 | **Add a slip** | Photograph or upload → check the crop → a few details → saved |
-| **This month** | Everything saved this month; re-send any slip, or delete one |
+| **This month** | Everything saved this month; edit, re-send or delete a slip, and drag slips into hand-in order |
 | **Digital slip** | The on-screen lesson slip, with both signatures |
+| **Add PACTs** | One student, a list of dates and times → a 15-minute slip for each |
 | **Hand in** | Cover details, signature, appended documents → the finished PDF |
+| **Cross check slips** | The month as a portal-style list, to compare times before handing in |
+
+## Editing a slip, and the printed-over time
+
+**Edit** (on *This month* and on *Cross check slips*) changes a saved slip's
+date, times, hours, subject or student. The stored picture is never altered:
+a correction is a note in the slip's details (`meta.overlay`) that
+[`js/amend.js`](js/amend.js) draws over the old figures every time the slip is
+shown, sent to WhatsApp or put in the hand-in PDF. So a correction can be
+corrected again, or moved, without the photo degrading.
+
+- **Photographed slips** — tick *Print this time over the one written on the
+  slip*. The patch finds the printed boxes by itself; if it is a little off,
+  drag the preview to slide it into place.
+- **Digital and PACT slips** — the app drew these, so anything changed is
+  patched automatically and lands exactly.
+
+## The order of the slips
+
+Slips are in lesson order (date, then start time). Dragging a slip by its
+handle on *This month* fixes the whole month in the order shown, and that is
+the order the hand-in is built in. A slip added afterwards is slotted in by its
+lesson date rather than dropped at the bottom. *Back to date order* undoes the
+dragging.
+
+## PACTs
+
+A PACT needs a slip but not a lesson slip's detail: it is always 15 minutes
+(`PACT_MINUTES` in `app.js`), has no lesson notes, and the student does not
+sign. Each one is stored as an ordinary slip, so it is listed, edited, ordered
+and compiled like any other.
 
 ## Setup
 
@@ -48,14 +85,17 @@ To publish the site itself, see **[GITHUB-SETUP.md](GITHUB-SETUP.md)**.
 ```
 / (repo root)
   index.html          markup, the intro overlay, and the SETTINGS block
-  app.js              sign-in, tabs, month view, digital slip, hand-in
+  app.js              sign-in, tabs, month view, editing, digital slip, PACTs,
+                      hand-in, cross check
   styles.css          house styling
   firestore.rules     database security — must be published to Firebase
   js/
     detect.js         finds the slip in a photo and flattens it
     capture.js        camera, the crop editor, saving
     digital.js        draws the V3.2 lesson slip on a canvas
-    store.js          Firestore read/write, image encoding
+    amend.js          prints a corrected time or date over a saved slip
+    sortable.js       drag-to-reorder for the month list (mouse, touch, keys)
+    store.js          Firestore read/write, image encoding, slip order
     share.js          WhatsApp share and captions
     compile.js        builds the month's hand-in PDF
   assets/
@@ -102,6 +142,7 @@ node tools/test-geom.mjs                    # geometry unit checks
 python3 tools/make-test-photos.py <slip.png> /tmp/testphotos
 node tools/test-detect.mjs /tmp/testphotos  # detection accuracy, writes crops
 node tools/test-app.mjs                     # the whole app in a real browser
+node tools/dev-server.mjs                   # click around with Firebase stubbed
 ```
 
 `tools/test-app.mjs` drives the real `index.html` in Chromium with Firebase

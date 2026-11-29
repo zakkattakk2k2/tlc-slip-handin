@@ -223,7 +223,9 @@
       <button type="button" class="tab is-active" id="tab-capture" role="tab" aria-selected="true" aria-controls="panel-capture">Add a slip</button>
       <button type="button" class="tab" id="tab-month" role="tab" aria-selected="false" aria-controls="panel-month">This month</button>
       <button type="button" class="tab" id="tab-digital" role="tab" aria-selected="false" aria-controls="panel-digital">Digital slip</button>
+      <button type="button" class="tab" id="tab-pact" role="tab" aria-selected="false" aria-controls="panel-pact">Add PACTs</button>
       <button type="button" class="tab" id="tab-compile" role="tab" aria-selected="false" aria-controls="panel-compile">Hand in</button>
+      <button type="button" class="tab" id="tab-crosscheck" role="tab" aria-selected="false" aria-controls="panel-crosscheck">Cross check slips</button>
     </nav>
 
     <!-- ====================================================== -->
@@ -301,6 +303,14 @@
               <input id="cap-hours" type="text" inputmode="decimal" placeholder="1.5" />
             </div>
             <div class="field">
+              <label for="cap-from">Start time</label>
+              <input id="cap-from" type="time" />
+            </div>
+            <div class="field">
+              <label for="cap-to">End time</label>
+              <input id="cap-to" type="time" />
+            </div>
+            <div class="field">
               <label for="cap-student">Student</label>
               <input id="cap-student" type="text" autocomplete="off" />
             </div>
@@ -314,7 +324,7 @@
             </div>
           </div>
         </div>
-        <p class="field-hint">Only the date is required. The rest makes the month’s list easier to read and fills in the WhatsApp caption.</p>
+        <p class="field-hint">Only the date is required. The rest makes the month’s list easier to read, fills in the WhatsApp caption, and lets you cross check the times against the portal.</p>
         <div class="actions">
           <button type="button" id="cap-save" class="btn btn-primary btn-lg">Save slip</button>
           <button type="button" id="cap-back-to-crop" class="btn btn-ghost">← Back to crop</button>
@@ -352,6 +362,13 @@
           <button type="button" id="month-refresh" class="btn btn-ghost btn-sm">Refresh</button>
         </div>
         <p id="month-summary" class="muted month-summary"></p>
+        <div id="month-order" class="month-order" hidden>
+          <p class="field-hint">
+            This is the order the slips go into your hand-in. Drag a slip by its
+            <span class="grip-glyph" aria-hidden="true">⠿</span> handle to move it.
+          </p>
+          <button type="button" id="month-order-reset" class="btn btn-ghost btn-sm" hidden>Back to date order</button>
+        </div>
         <div id="month-list" class="slip-list"></div>
       </div>
     </section>
@@ -449,7 +466,68 @@
     </section>
 
     <!-- ====================================================== -->
-    <!-- ===== TAB 4 — HAND IN ================================ -->
+    <!-- ===== TAB 4 — ADD PACTs ============================== -->
+    <!-- ====================================================== -->
+    <!-- A PACT is a 15-minute session. It needs a slip in the hand-in, but
+         not the detail of a lesson slip: no lesson notes and no student
+         signature — just who, and when. One slip is made per date. -->
+    <section id="panel-pact" role="tabpanel" aria-labelledby="tab-pact" hidden>
+      <div class="card">
+        <h2 class="card-title">Add PACTs</h2>
+        <p class="lede">
+          Each PACT is a 15-minute slip with no lesson notes and no student signature.
+          Enter the student once, list the dates and times, and one slip is made for each.
+        </p>
+
+        <div class="dig-layout">
+          <div class="dig-form">
+            <div class="grid">
+              <div class="field field-wide">
+                <label for="pact-student">Student’s name <span class="req">*</span></label>
+                <input id="pact-student" type="text" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="pact-subject">Shown as</label>
+                <input id="pact-subject" type="text" value="PACT" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="pact-tutor">Tutor’s name <span class="req">*</span></label>
+                <input id="pact-tutor" type="text" />
+              </div>
+            </div>
+
+            <p class="subhead">Dates and times <span class="req">*</span></p>
+            <div id="pact-rows" class="pact-rows"></div>
+            <button type="button" id="pact-add-row" class="btn btn-secondary btn-sm">+ Add another date</button>
+
+            <div class="sig-block pact-sig">
+              <p class="subhead">Tutor signature <span class="req">*</span></p>
+              <div class="sig-wrap">
+                <canvas id="pact-sig-tutor" class="signature-pad" aria-label="Tutor signature area"></canvas>
+                <div class="sig-baseline" aria-hidden="true"></div>
+              </div>
+              <button type="button" id="pact-sig-tutor-clear" class="btn btn-ghost btn-sm">Clear</button>
+              <p class="field-hint">Signed once — it goes on every PACT slip you save here.</p>
+            </div>
+          </div>
+
+          <div class="dig-side">
+            <p class="subhead">Preview of the first one</p>
+            <div id="pact-preview" class="dig-preview"></div>
+          </div>
+        </div>
+
+        <div id="pact-error" class="form-error" role="alert" hidden></div>
+
+        <div class="actions">
+          <button type="button" id="pact-save" class="btn btn-primary btn-lg">Save PACT slip</button>
+        </div>
+        <div id="pact-status" class="status" role="status" aria-live="polite" hidden></div>
+      </div>
+    </section>
+
+    <!-- ====================================================== -->
+    <!-- ===== TAB 5 — HAND IN ================================ -->
     <!-- ====================================================== -->
     <section id="panel-compile" role="tabpanel" aria-labelledby="tab-compile" hidden>
       <form id="cmp-form" novalidate>
@@ -552,7 +630,90 @@
         </fieldset>
       </form>
     </section>
+
+    <!-- ====================================================== -->
+    <!-- ===== TAB 6 — CROSS CHECK SLIPS ====================== -->
+    <!-- ====================================================== -->
+    <!-- Laid out like the lesson list on the portal — date, time, subject and
+         student — so the two can be read side by side. -->
+    <section id="panel-crosscheck" role="tabpanel" aria-labelledby="tab-crosscheck" hidden>
+      <div class="card">
+        <div class="month-head no-print">
+          <div class="field">
+            <label for="xc-month">Month</label>
+            <select id="xc-month"></select>
+          </div>
+          <button type="button" id="xc-print" class="btn btn-ghost btn-sm">Print this list</button>
+        </div>
+        <p class="lede no-print">
+          Check each line against your lessons on the portal. If a time doesn’t match,
+          choose <strong>Edit</strong> — the corrected time is printed over the old one on the slip.
+        </p>
+        <h2 id="xc-print-title" class="print-only"></h2>
+        <p id="xc-summary" class="xc-summary"></p>
+        <div id="xc-list" class="xc-list"></div>
+      </div>
+    </section>
   </main>
+
+  <!-- ============================== -->
+  <!-- ===== EDIT A SAVED SLIP ====== -->
+  <!-- ============================== -->
+  <dialog id="edit-dialog" class="dialog" aria-labelledby="edit-title">
+    <form id="edit-form" method="dialog" novalidate>
+      <h2 id="edit-title" class="card-title">Edit slip</h2>
+
+      <p class="subhead">How it will print</p>
+      <canvas id="edit-preview" class="edit-preview" aria-label="The top of the slip as it will print"></canvas>
+      <p id="edit-drag-hint" class="field-hint" hidden>Drag the picture to slide the new figures onto the boxes.</p>
+
+      <div class="grid edit-grid">
+        <div class="field field-wide">
+          <label for="edit-date">Lesson date <span class="req">*</span></label>
+          <input id="edit-date" type="date" required />
+        </div>
+        <div class="field">
+          <label for="edit-from">Start time</label>
+          <input id="edit-from" type="time" />
+        </div>
+        <div class="field">
+          <label for="edit-to">End time</label>
+          <input id="edit-to" type="time" />
+        </div>
+        <div class="field">
+          <label for="edit-hours">Hours</label>
+          <input id="edit-hours" type="text" inputmode="decimal" />
+        </div>
+        <div class="field">
+          <label for="edit-subject">Subject</label>
+          <input id="edit-subject" type="text" autocomplete="off" />
+        </div>
+        <div class="field field-wide">
+          <label for="edit-student">Student</label>
+          <input id="edit-student" type="text" autocomplete="off" />
+        </div>
+      </div>
+
+      <div id="edit-photo-opts" class="edit-opts">
+        <label class="check">
+          <input type="checkbox" id="edit-cover-time" />
+          <span>Print this time over the one written on the slip</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" id="edit-cover-date" />
+          <span>Print this date over the one written on the slip</span>
+        </label>
+      </div>
+      <p id="edit-exact-note" class="field-hint" hidden>Anything you change here is printed onto this slip in place of the old figure.</p>
+
+      <p id="edit-error" class="field-error" role="alert"></p>
+
+      <div class="actions">
+        <button type="submit" id="edit-save" class="btn btn-primary">Save changes</button>
+        <button type="button" id="edit-cancel" class="btn btn-ghost">Cancel</button>
+      </div>
+    </form>
+  </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 

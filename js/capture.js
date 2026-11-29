@@ -425,6 +425,8 @@ async function save() {
         student: $('cap-student').value.trim(),
         subject: $('cap-subject').value.trim(),
         hours: $('cap-hours').value.trim(),
+        timeFrom: $('cap-from').value,
+        timeTo: $('cap-to').value,
         notes: $('cap-notes').value.trim(),
         tutor: getTutorName(),
       },
@@ -449,7 +451,7 @@ function reset() {
   state = null;
   pendingCanvas = null;
   dragging = -1;
-  ['cap-student', 'cap-subject', 'cap-hours', 'cap-notes'].forEach((id) => {
+  ['cap-student', 'cap-subject', 'cap-hours', 'cap-from', 'cap-to', 'cap-notes'].forEach((id) => {
     const el = $(id); if (el) el.value = '';
   });
   setStatus('');

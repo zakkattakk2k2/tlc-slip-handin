@@ -28,7 +28,7 @@
 
 import {
   getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  collection, doc, getDoc, getDocs, setDoc, deleteDoc, query, where, orderBy, writeBatch,
+  collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, query, where, orderBy, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
 
 const APP_NS = 'genius-tlcslips';
@@ -142,7 +142,7 @@ export async function saveSlip({ image, date, source = 'photo', meta = {}, width
     id,
     date: date || todayISO(),
     month: monthOf(date || todayISO()),
-    source,                                   // 'photo' | 'upload' | 'digital'
+    source,                                   // 'photo' | 'upload' | 'digital' | 'pact'
     image,
     width: width || null,
     height: height || null,
@@ -153,15 +153,37 @@ export async function saveSlip({ image, date, source = 'photo', meta = {}, width
   return record;
 }
 
-/** Every slip for one month ("2026-08"), oldest lesson first. */
+/** Lesson order: by date, then start time, then the order they were captured. */
+export function slipChrono(a, b) {
+  return (a.date || '').localeCompare(b.date || '')
+    || ((a.meta || {}).timeFrom || '').localeCompare((b.meta || {}).timeFrom || '')
+    || ((a.createdAt || 0) - (b.createdAt || 0));
+}
+
+const hasOrder = (s) => typeof s.order === 'number';
+
+/**
+ * Every slip for one month ("2026-08"), in hand-in order.
+ *
+ * That is lesson order unless the tutor has dragged the list into an order of
+ * their own, in which case every slip in the month carries an `order` number
+ * and those win. A slip captured AFTER a manual reorder has no number yet, so
+ * it is slotted in by its lesson date among the ones that do, rather than
+ * landing at the bottom as though it were the most recent lesson.
+ */
 export async function listSlips(month) {
   requireUser();
   const snap = await getDocs(query(slipsCol(), where('month', '==', month)));
   const rows = snap.docs.map((d) => d.data());
   // Sorted here rather than in the query: ordering by a second field would
   // demand a composite index, and a month is at most a few dozen slips.
-  rows.sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.createdAt - b.createdAt));
-  return rows;
+  const placed = rows.filter(hasOrder).sort((a, b) => (a.order - b.order) || slipChrono(a, b));
+  const loose = rows.filter((s) => !hasOrder(s)).sort(slipChrono);
+  for (const slip of loose) {
+    const at = placed.findIndex((p) => slipChrono(slip, p) < 0);
+    if (at < 0) placed.push(slip); else placed.splice(at, 0, slip);
+  }
+  return placed;
 }
 
 /** Which months have slips? Used to fill the month picker. */
@@ -183,15 +205,33 @@ export async function deleteSlip(id) {
   await deleteDoc(slipDoc(id));
 }
 
+/**
+ * Change a saved slip's details. Only the fields in `patch` are sent — the
+ * image is a few hundred KB and there is no reason to upload it again to fix
+ * a time. `meta` is replaced whole, so pass the complete object.
+ */
 export async function updateSlip(id, patch) {
   requireUser();
-  const ref = slipDoc(id);
-  const cur = await getDoc(ref);
-  if (!cur.exists()) throw new Error('That slip no longer exists.');
-  const next = { ...cur.data(), ...patch };
-  if (patch.date) next.month = monthOf(patch.date);
-  await setDoc(ref, next);
-  return next;
+  const fields = { ...patch, updatedAt: Date.now() };
+  if (patch.date) fields.month = monthOf(patch.date);
+  await updateDoc(slipDoc(id), fields);
+  return fields;
+}
+
+/** Remember a hand-dragged order: `ids` is the whole month, top to bottom. */
+export async function reorderSlips(ids) {
+  requireUser();
+  const batch = writeBatch(db);
+  ids.forEach((id, i) => batch.update(slipDoc(id), { order: i }));
+  await batch.commit();
+}
+
+/** Forget a hand-dragged order, so the month falls back to lesson order. */
+export async function clearSlipOrder(ids) {
+  requireUser();
+  const batch = writeBatch(db);
+  ids.forEach((id) => batch.update(slipDoc(id), { order: null }));
+  await batch.commit();
 }
 
 /* ────────────────────────────────────────────────────────────────────────
