@@ -688,6 +688,11 @@ input[type="month"]::-webkit-calendar-picker-indicator { filter: invert(0.85); c
 .slip-thumb {
   width: 58px;
   flex: 0 0 58px;
+  /* Reserve the slip's shape before the picture has decoded. Without it a
+     freshly drawn list is briefly shorter than it will be, and the page
+     jumps under the reader. */
+  aspect-ratio: 243.84 / 423.36;
+  object-fit: contain;
   border-radius: 4px;
   background: #fff;
 }

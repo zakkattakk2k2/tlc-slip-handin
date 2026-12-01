@@ -24,7 +24,7 @@ import {
 
 import {
   initStore, listSlips, listMonths, deleteSlip, saveSlip, todayISO,
-  updateSlip, reorderSlips, clearSlipOrder, slipChrono,
+  updateSlip, reorderSlips, clearSlipOrder, slipChrono, orderSlips,
   saveAppendix, listAppendices, deleteAppendix, reorderAppendices,
   loadProfile, saveProfile, encodeSlip, dataUrlBytes,
 } from './js/store.js';
@@ -249,9 +249,17 @@ async function refreshMonth() {
     list.innerHTML = `<p class="field-error">Could not load your slips. ${escapeHtml(e.message || '')}</p>`;
     return;
   }
+  renderMonth();
+}
+
+/** Draw the month list from what is already in memory — no fetching. */
+function renderMonth() {
+  const list = $('month-list');
+  const summary = $('month-summary');
 
   if (!app.slips.length) {
     summary.textContent = '';
+    $('month-order').hidden = true;
     list.innerHTML = '<div class="empty"><p><strong>No slips saved for this month yet.</strong></p>'
       + '<p class="muted">Capture one on the “Add a slip” tab, or fill in a digital slip.</p></div>';
     return;
@@ -315,6 +323,38 @@ function updateOrderControls() {
   $('month-order-reset').hidden = !app.slips.some((s) => typeof s.order === 'number');
 }
 
+/**
+ * A slip was just edited (`fields` are its new values) or deleted (`fields`
+ * is null). Update the list in memory and redraw it where it stands.
+ *
+ * This used to reload the whole month, which blanked the list to "Loading…"
+ * first. With the list gone the page was suddenly short, the browser snapped
+ * to the top, and a tutor working down thirty slips had to scroll back to
+ * their place after every single change. Nothing needs fetching: the change
+ * is already known, so the list is patched and the scroll position kept.
+ */
+function slipChangedInPlace(id, fields) {
+  const y = window.scrollY;
+
+  const rows = fields
+    ? app.slips.map((s) => (s.id === id ? { ...s, ...fields } : s))
+    : app.slips.filter((s) => s.id !== id);
+  // An edit can move a slip into another month, which takes it off this list.
+  app.slips = orderSlips(rows.filter((s) => s.month === app.month));
+
+  if (app.tab === 'crosscheck') renderCrossCheck(); else renderMonth();
+  window.scrollTo(0, y);
+
+  // Hand the keyboard back to the slip that was being worked on.
+  if (fields) {
+    const again = document.querySelector(
+      `#panel-${app.tab} [data-id="${CSS.escape(id)}"] [data-act="edit"]`);
+    if (again) again.focus({ preventScroll: true });
+  }
+
+  refreshMonthPicker().catch(() => {});       // the counts beside each month
+}
+
 /** A slip was dragged: `ids` is the month's new order, top to bottom. */
 async function onSlipsReordered(ids) {
   const byId = new Map(app.slips.map((s) => [s.id, s]));
@@ -334,11 +374,15 @@ async function resetSlipOrder() {
   try {
     await clearSlipOrder(app.slips.map((s) => s.id));
     toast('Back in date order');
+    const y = window.scrollY;
+    app.slips = orderSlips(app.slips.map((s) => ({ ...s, order: null })));
+    renderMonth();
+    window.scrollTo(0, y);
   } catch (err) {
     console.error(err);
     toast('Could not reset the order.');
+    refreshMonth();
   }
-  refreshMonth();
 }
 
 /** Fill both month dropdowns (This month, Cross check) from what is stored. */
@@ -381,7 +425,7 @@ async function onMonthListClick(e) {
     try {
       await deleteSlip(slip.id);
       toast('Slip deleted');
-      refreshMonth();
+      slipChangedInPlace(slip.id, null);
     } catch (err) {
       console.error(err);
       toast('Could not delete that slip.');
@@ -660,11 +704,11 @@ async function saveEdit(e) {
   const btn = $('edit-save');
   btn.disabled = true;
   try {
-    await updateSlip(slip.id, patch);
+    const saved = await updateSlip(slip.id, patch);
     closeEdit();
     const moved = draft.date.slice(0, 7) !== app.month;
     toast(moved ? `Saved — moved to ${formatPayMonth(draft.date.slice(0, 7))}` : 'Slip updated ✓');
-    if (app.tab === 'crosscheck') refreshCrossCheck(); else refreshMonth();
+    slipChangedInPlace(slip.id, saved);
   } catch (err) {
     console.error(err);
     showError('edit-error', `Could not save. ${err.message || ''}`.trim());

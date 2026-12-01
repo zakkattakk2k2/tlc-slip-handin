@@ -174,9 +174,13 @@ const hasOrder = (s) => typeof s.order === 'number';
 export async function listSlips(month) {
   requireUser();
   const snap = await getDocs(query(slipsCol(), where('month', '==', month)));
-  const rows = snap.docs.map((d) => d.data());
   // Sorted here rather than in the query: ordering by a second field would
   // demand a composite index, and a month is at most a few dozen slips.
+  return orderSlips(snap.docs.map((d) => d.data()));
+}
+
+/** Put one month's slips into hand-in order. Returns a new array. */
+export function orderSlips(rows) {
   const placed = rows.filter(hasOrder).sort((a, b) => (a.order - b.order) || slipChrono(a, b));
   const loose = rows.filter((s) => !hasOrder(s)).sort(slipChrono);
   for (const slip of loose) {
