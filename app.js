@@ -420,16 +420,29 @@ async function onMonthListClick(e) {
   } else if (btn.dataset.act === 'copy') {
     toast(await copyCaption(slip, app.tutorName));
   } else if (btn.dataset.act === 'delete') {
-    // A slip is a payroll record; deleting one by accident is expensive.
-    if (!window.confirm(`Delete the slip for ${longDate(slip.date)}? This cannot be undone.`)) return;
-    try {
-      await deleteSlip(slip.id);
-      toast('Slip deleted');
-      slipChangedInPlace(slip.id, null);
-    } catch (err) {
-      console.error(err);
-      toast('Could not delete that slip.');
-    }
+    confirmAndDelete(slip);
+  }
+}
+
+/**
+ * Delete a slip, after asking. A slip is a payroll record and deleting one by
+ * accident is expensive, so the question says exactly which one — on the
+ * cross-check list there is no picture to go by, only the line of text.
+ */
+async function confirmAndDelete(slip) {
+  const m = slip.meta || {};
+  const what = [timeRange(m), [m.subject, m.student].filter(Boolean).join(' — ')]
+    .filter(Boolean).join(', ');
+  const which = `${longDate(slip.date)}${what ? ` (${what})` : ''}`;
+  if (!window.confirm(`Delete the slip for ${which}? This cannot be undone.`)) return;
+
+  try {
+    await deleteSlip(slip.id);
+    toast('Slip deleted');
+    slipChangedInPlace(slip.id, null);
+  } catch (err) {
+    console.error(err);
+    toast('Could not delete that slip.');
   }
 }
 
@@ -802,16 +815,21 @@ function renderCrossCheck() {
         <span class="xc-time${range ? '' : ' xc-warn'}">${escapeHtml(range || 'no time')}</span>
         <span class="xc-what">${escapeHtml(what || 'No details entered')}${
           overlayOf(s) ? ' <span class="pill pill-gold no-print">Corrected</span>' : ''}</span>
-        <button type="button" class="btn btn-ghost btn-sm no-print" data-act="edit">Edit</button>
+        <span class="xc-actions no-print">
+          <button type="button" class="btn btn-ghost btn-sm" data-act="edit">Edit</button>
+          <button type="button" class="btn btn-ghost btn-sm btn-danger" data-act="delete">Delete</button>
+        </span>
       </div>`;
   }).join('');
 }
 
 function onCrossCheckClick(e) {
-  const btn = e.target.closest('[data-act="edit"]');
+  const btn = e.target.closest('[data-act]');
   if (!btn) return;
   const slip = app.slips.find((s) => s.id === btn.closest('.xc-row').dataset.id);
-  if (slip) openEdit(slip);
+  if (!slip) return;
+  if (btn.dataset.act === 'edit') openEdit(slip);
+  else if (btn.dataset.act === 'delete') confirmAndDelete(slip);
 }
 
 /* ────────────────────────────────────────────────────────────────────────
